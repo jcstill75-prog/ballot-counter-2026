@@ -1,4 +1,3 @@
-import json
 from collections import Counter
 import pandas as pd
 import streamlit as st
@@ -13,10 +12,7 @@ st.set_page_config(
 # ---------------------------------------------------------
 # DATA CONFIGURATION
 # ---------------------------------------------------------
-COUNTERS = {
-    "Craig": "C",
-    "Jasmine": "J",
-}
+COUNTERS = ["Craig", "Jasmine"]
 
 EMPLOYEES = sorted([
     "Perla Alford",
@@ -149,12 +145,10 @@ def get_supabase() -> Client:
 def fetch_all_ballots() -> list[dict]:
     sb = get_supabase()
     res = sb.table("award_ballots").select("*").order("id", desc=False).execute()
-    return res.data or []
-
-
-def get_next_ballot_number(ballots: list[dict], prefix: str) -> int:
-    nums = [b["ballot_number"] for b in ballots if b.get("counter_prefix") == prefix]
-    return (max(nums) + 1) if nums else 1
+    rows = res.data or []
+    for idx, row in enumerate(rows, start=1):
+        row["seq_num"] = idx
+    return rows
 
 
 def format_duo(p1: str, p2: str) -> str | None:
@@ -190,27 +184,19 @@ except Exception as e:
     st.error(f"Could not connect to Supabase. Check your secrets and table setup. Error: {e}")
     st.stop()
 
-top_c1, top_c2, top_c3 = st.columns([2, 2, 3])
+top_c1, top_c2 = st.columns([2, 3])
 with top_c1:
     active_counter = st.radio(
         "Who is counting on this laptop?",
-        options=list(COUNTERS.keys()),
+        options=COUNTERS,
         horizontal=True,
     )
-prefix = COUNTERS[active_counter]
-next_num = get_next_ballot_number(all_ballots, prefix)
-next_ballot_id = f"{prefix}-{next_num:02d}"
 
-craig_count = sum(1 for b in all_ballots if b["counter_prefix"] == "C")
-jasmine_count = sum(1 for b in all_ballots if b["counter_prefix"] == "J")
+craig_count = sum(1 for b in all_ballots if b.get("counter_name") == "Craig")
+jasmine_count = sum(1 for b in all_ballots if b.get("counter_name") == "Jasmine")
 flagged_count = sum(1 for b in all_ballots if b.get("flagged"))
 
 with top_c2:
-    st.metric(
-        label="Next Sheet ID (Write on Paper)",
-        value=next_ballot_id,
-    )
-with top_c3:
     st.metric(
         label="Total Ballots Entered",
         value=f"{len(all_ballots)}  (Craig: {craig_count} | Jasmine: {jasmine_count})",
@@ -231,7 +217,7 @@ tab_enter, tab_audit, tab_results = st.tabs([
 # ---------------------------------------------------------
 with tab_enter:
     st.info(
-        f"**Active Sheet ID: `{next_ballot_id}`** — Write **`{next_ballot_id}`** in the top-right corner of the physical ballot, enter the picks below (leave blank if skipped), and click **Save & Next Ballot**."
+        "Enter the picks from the ballot below (leave any blank category untouched) and click **Save Ballot**."
     )
 
     options_blank = [""] + EMPLOYEES
@@ -284,7 +270,7 @@ with tab_enter:
         btn_save, btn_clear, _ = st.columns([2, 1, 3])
         with btn_save:
             submitted = st.form_submit_button(
-                f"✅ Save {next_ballot_id} & Next Ballot",
+                "✅ Save Ballot",
                 type="primary",
                 use_container_width=True,
             )
@@ -309,16 +295,8 @@ with tab_enter:
                 p2 = st.session_state.get(f"in_{cat['key']}_2", "")
                 votes_payload[cat["key"]] = format_duo(p1, p2)
 
-        # Re-fetch right before insert in case of rapid clicks
-        latest_ballots = fetch_all_ballots()
-        safe_num = get_next_ballot_number(latest_ballots, prefix)
-        safe_id = f"{prefix}-{safe_num:02d}"
-
         record = {
-            "ballot_id": safe_id,
             "counter_name": active_counter,
-            "counter_prefix": prefix,
-            "ballot_number": safe_num,
             "votes": votes_payload,
             "flagged": bool(flagged),
             "flag_note": flag_note.strip(),
@@ -327,10 +305,10 @@ with tab_enter:
         try:
             get_supabase().table("award_ballots").insert(record).execute()
             reset_entry_form()
-            st.toast(f"Saved ballot {safe_id}!", icon="✅")
+            st.toast("Ballot saved!", icon="✅")
             st.rerun()
         except Exception as e:
-            st.error(f"Error saving ballot {safe_id}: {e}")
+            st.error(f"Error saving ballot: {e}")
 
 
 # ---------------------------------------------------------
@@ -342,31 +320,32 @@ with tab_audit:
     else:
         filter_choice = st.radio(
             "Filter ballots:",
-            ["All", "Craig (C)", "Jasmine (J)", "Flagged Only"],
+            ["All", "Craig", "Jasmine", "Flagged Only"],
             horizontal=True,
         )
 
         filtered = all_ballots
-        if filter_choice == "Craig (C)":
-            filtered = [b for b in all_ballots if b["counter_prefix"] == "C"]
-        elif filter_choice == "Jasmine (J)":
-            filtered = [b for b in all_ballots if b["counter_prefix"] == "J"]
+        if filter_choice == "Craig":
+            filtered = [b for b in all_ballots if b.get("counter_name") == "Craig"]
+        elif filter_choice == "Jasmine":
+            filtered = [b for b in all_ballots if b.get("counter_name") == "Jasmine"]
         elif filter_choice == "Flagged Only":
             filtered = [b for b in all_ballots if b.get("flagged")]
 
         if not filtered:
             st.info("No ballots match this filter.")
         else:
-            ballot_map = {b["ballot_id"]: b for b in filtered}
+            ballot_map = {b["id"]: b for b in filtered}
             selected_id = st.selectbox(
-                "Select a ballot ID to inspect, edit, or delete:",
+                "Select a ballot to inspect, edit, or delete:",
                 options=list(ballot_map.keys()),
-                format_func=lambda bid: (
-                    f"{'🚩 ' if ballot_map[bid].get('flagged') else ''}{bid} "
-                    f"({ballot_map[bid]['counter_name']})"
+                format_func=lambda row_id: (
+                    f"{'🚩 ' if ballot_map[row_id].get('flagged') else ''}"
+                    f"Ballot #{ballot_map[row_id]['seq_num']} "
+                    f"(Entered by {ballot_map[row_id]['counter_name']})"
                     + (
-                        f" — {ballot_map[bid]['flag_note']}"
-                        if ballot_map[bid].get("flag_note")
+                        f" — {ballot_map[row_id]['flag_note']}"
+                        if ballot_map[row_id].get("flag_note")
                         else ""
                     )
                 ),
@@ -377,7 +356,7 @@ with tab_audit:
             options_blank = [""] + EMPLOYEES
 
             with st.form(f"edit_form_{selected_id}"):
-                st.subheader(f"Editing Ballot `{selected_id}`")
+                st.subheader(f"Editing Ballot #{target['seq_num']} ({target['counter_name']})")
                 ec1, ec2 = st.columns(2, gap="large")
 
                 for idx, cat in enumerate(CATEGORIES):
@@ -409,177 +388,4 @@ with tab_audit:
                                     options=options_blank,
                                     index=options_blank.index(p1_cur) if p1_cur in options_blank else 0,
                                     key=f"ed_{selected_id}_{cat['key']}_1",
-                                    label_visibility="collapsed",
-                                )
-                            with d2:
-                                st.selectbox(
-                                    label="Partner 2",
-                                    options=options_blank,
-                                    index=options_blank.index(p2_cur) if p2_cur in options_blank else 0,
-                                    key=f"ed_{selected_id}_{cat['key']}_2",
-                                    label_visibility="collapsed",
-                                )
-
-                st.divider()
-                ef1, ef2 = st.columns([1, 3])
-                with ef1:
-                    ed_flagged = st.checkbox(
-                        "🚩 Flagged",
-                        value=bool(target.get("flagged")),
-                        key=f"ed_flag_{selected_id}",
-                    )
-                with ef2:
-                    ed_note = st.text_input(
-                        "Flag note",
-                        value=target.get("flag_note") or "",
-                        key=f"ed_note_{selected_id}",
-                        label_visibility="collapsed",
-                    )
-
-                u_col, del_col, _ = st.columns([2, 2, 3])
-                with u_col:
-                    update_btn = st.form_submit_button(
-                        "💾 Save Changes", type="primary", use_container_width=True
-                    )
-                with del_col:
-                    delete_btn = st.form_submit_button(
-                        "🗑️ Delete Ballot", use_container_width=True
-                    )
-
-            if update_btn:
-                updated_votes = {}
-                for cat in CATEGORIES:
-                    if cat["type"] == "single":
-                        v = st.session_state.get(f"ed_{selected_id}_{cat['key']}", "").strip()
-                        updated_votes[cat["key"]] = v if v else None
-                    else:
-                        p1 = st.session_state.get(f"ed_{selected_id}_{cat['key']}_1", "")
-                        p2 = st.session_state.get(f"ed_{selected_id}_{cat['key']}_2", "")
-                        updated_votes[cat["key"]] = format_duo(p1, p2)
-
-                get_supabase().table("award_ballots").update({
-                    "votes": updated_votes,
-                    "flagged": bool(ed_flagged),
-                    "flag_note": ed_note.strip(),
-                }).eq("ballot_id", selected_id).execute()
-                st.toast(f"Updated {selected_id}", icon="💾")
-                st.rerun()
-
-            if delete_btn:
-                get_supabase().table("award_ballots").delete().eq("ballot_id", selected_id).execute()
-                st.toast(f"Deleted {selected_id}", icon="🗑️")
-                st.rerun()
-
-
-# ---------------------------------------------------------
-# TAB 3: LIVE RESULTS & EXPORT
-# ---------------------------------------------------------
-with tab_results:
-    if not all_ballots:
-        st.info("Enter at least one ballot to see live results.")
-    else:
-        summary_rows = []
-        raw_export_rows = []
-
-        # Build flat raw table for CSV audit export
-        for b in all_ballots:
-            row = {
-                "ballot_id": b["ballot_id"],
-                "counter": b["counter_name"],
-                "flagged": b.get("flagged", False),
-                "flag_note": b.get("flag_note", ""),
-            }
-            vmap = b.get("votes") or {}
-            for cat in CATEGORIES:
-                row[cat["title"]] = vmap.get(cat["key"]) or ""
-            raw_export_rows.append(row)
-
-        # Build category leaderboard
-        for cat in CATEGORIES:
-            counts = Counter()
-            for b in all_ballots:
-                val = (b.get("votes") or {}).get(cat["key"])
-                if val:
-                    counts[val] += 1
-
-            total_votes = sum(counts.values())
-            if not counts:
-                summary_rows.append({
-                    "Category": cat["title"],
-                    "1st Place": "—",
-                    "1st Votes": 0,
-                    "Runner-Up": "—",
-                    "2nd Votes": 0,
-                    "Total Cast": 0,
-                    "Status": "No votes",
-                })
-                continue
-
-            ranked = counts.most_common()
-            top_score = ranked[0][1]
-            top_winners = [name for name, sc in ranked if sc == top_score]
-
-            if len(top_winners) > 1:
-                first_place_str = " / ".join(top_winners)
-                status_str = f"TIE ({len(top_winners)}-way)"
-                remaining = [(n, s) for n, s in ranked if s < top_score]
-            else:
-                first_place_str = top_winners[0]
-                status_str = "Clear Leader"
-                remaining = ranked[1:]
-
-            if remaining:
-                sec_score = remaining[0][1]
-                sec_winners = [name for name, sc in remaining if sc == sec_score]
-                runner_up_str = " / ".join(sec_winners)
-                runner_up_votes = sec_score
-            else:
-                runner_up_str = "—"
-                runner_up_votes = 0
-
-            summary_rows.append({
-                "Category": cat["title"],
-                "1st Place": first_place_str,
-                "1st Votes": top_score,
-                "Runner-Up": runner_up_str,
-                "2nd Votes": runner_up_votes,
-                "Total Cast": total_votes,
-                "Status": status_str,
-            })
-
-        summary_df = pd.DataFrame(summary_rows)
-        st.dataframe(summary_df, use_container_width=True, hide_index=True)
-
-        st.subheader("Full Vote Breakdown by Category")
-        for cat in CATEGORIES:
-            counts = Counter()
-            for b in all_ballots:
-                val = (b.get("votes") or {}).get(cat["key"])
-                if val:
-                    counts[val] += 1
-            if counts:
-                with st.expander(f"{cat['title']} ({sum(counts.values())} votes)"):
-                    cat_df = pd.DataFrame(
-                        counts.most_common(), columns=["Nominee", "Votes"]
-                    )
-                    st.dataframe(cat_df, use_container_width=True, hide_index=True)
-
-        st.divider()
-        exp1, exp2 = st.columns(2)
-        with exp1:
-            st.download_button(
-                "📥 Download Winner Summary (CSV)",
-                data=summary_df.to_csv(index=False).encode("utf-8"),
-                file_name="awards_winner_summary.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
-        with exp2:
-            raw_df = pd.DataFrame(raw_export_rows)
-            st.download_button(
-                "📥 Download All Individual Ballots (CSV)",
-                data=raw_df.to_csv(index=False).encode("utf-8"),
-                file_name="awards_all_ballots.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
+                                    label_
