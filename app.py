@@ -388,4 +388,175 @@ with tab_audit:
                                     options=options_blank,
                                     index=options_blank.index(p1_cur) if p1_cur in options_blank else 0,
                                     key=f"ed_{selected_id}_{cat['key']}_1",
-                                    label_
+                                    label_visibility="collapsed",
+                                )
+                            with d2:
+                                st.selectbox(
+                                    label="Partner 2",
+                                    options=options_blank,
+                                    index=options_blank.index(p2_cur) if p2_cur in options_blank else 0,
+                                    key=f"ed_{selected_id}_{cat['key']}_2",
+                                    label_visibility="collapsed",
+                                )
+
+                st.divider()
+                ef1, ef2 = st.columns([1, 3])
+                with ef1:
+                    ed_flagged = st.checkbox(
+                        "🚩 Flagged",
+                        value=bool(target.get("flagged")),
+                        key=f"ed_flag_{selected_id}",
+                    )
+                with ef2:
+                    ed_note = st.text_input(
+                        "Flag note",
+                        value=target.get("flag_note") or "",
+                        key=f"ed_note_{selected_id}",
+                        label_visibility="collapsed",
+                    )
+
+                u_col, del_col, _ = st.columns([2, 2, 3])
+                with u_col:
+                    update_btn = st.form_submit_button(
+                        "💾 Save Changes", type="primary", use_container_width=True
+                    )
+                with del_col:
+                    delete_btn = st.form_submit_button(
+                        "🗑️ Delete Ballot", use_container_width=True
+                    )
+
+            if update_btn:
+                updated_votes = {}
+                for cat in CATEGORIES:
+                    if cat["type"] == "single":
+                        v = st.session_state.get(f"ed_{selected_id}_{cat['key']}", "").strip()
+                        updated_votes[cat["key"]] = v if v else None
+                    else:
+                        p1 = st.session_state.get(f"ed_{selected_id}_{cat['key']}_1", "")
+                        p2 = st.session_state.get(f"ed_{selected_id}_{cat['key']}_2", "")
+                        updated_votes[cat["key"]] = format_duo(p1, p2)
+
+                get_supabase().table("award_ballots").update({
+                    "votes": updated_votes,
+                    "flagged": bool(ed_flagged),
+                    "flag_note": ed_note.strip(),
+                }).eq("id", selected_id).execute()
+                st.toast(f"Updated Ballot #{target['seq_num']}", icon="💾")
+                st.rerun()
+
+            if delete_btn:
+                get_supabase().table("award_ballots").delete().eq("id", selected_id).execute()
+                st.toast(f"Deleted Ballot #{target['seq_num']}", icon="🗑️")
+                st.rerun()
+
+
+# ---------------------------------------------------------
+# TAB 3: LIVE RESULTS & EXPORT
+# ---------------------------------------------------------
+with tab_results:
+    if not all_ballots:
+        st.info("Enter at least one ballot to see live results.")
+    else:
+        summary_rows = []
+        raw_export_rows = []
+
+        for b in all_ballots:
+            row = {
+                "ballot_num": b["seq_num"],
+                "counter": b["counter_name"],
+                "flagged": b.get("flagged", False),
+                "flag_note": b.get("flag_note", ""),
+            }
+            vmap = b.get("votes") or {}
+            for cat in CATEGORIES:
+                row[cat["title"]] = vmap.get(cat["key"]) or ""
+            raw_export_rows.append(row)
+
+        for cat in CATEGORIES:
+            counts = Counter()
+            for b in all_ballots:
+                val = (b.get("votes") or {}).get(cat["key"])
+                if val:
+                    counts[val] += 1
+
+            total_votes = sum(counts.values())
+            if not counts:
+                summary_rows.append({
+                    "Category": cat["title"],
+                    "1st Place": "—",
+                    "1st Votes": 0,
+                    "Runner-Up": "—",
+                    "2nd Votes": 0,
+                    "Total Cast": 0,
+                    "Status": "No votes",
+                })
+                continue
+
+            ranked = counts.most_common()
+            top_score = ranked[0][1]
+            top_winners = [name for name, sc in ranked if sc == top_score]
+
+            if len(top_winners) > 1:
+                first_place_str = " / ".join(top_winners)
+                status_str = f"TIE ({len(top_winners)}-way)"
+                remaining = [(n, s) for n, s in ranked if s < top_score]
+            else:
+                first_place_str = top_winners[0]
+                status_str = "Clear Leader"
+                remaining = ranked[1:]
+
+            if remaining:
+                sec_score = remaining[0][1]
+                sec_winners = [name for name, sc in remaining if sc == sec_score]
+                runner_up_str = " / ".join(sec_winners)
+                runner_up_votes = sec_score
+            else:
+                runner_up_str = "—"
+                runner_up_votes = 0
+
+            summary_rows.append({
+                "Category": cat["title"],
+                "1st Place": first_place_str,
+                "1st Votes": top_score,
+                "Runner-Up": runner_up_str,
+                "2nd Votes": runner_up_votes,
+                "Total Cast": total_votes,
+                "Status": status_str,
+            })
+
+        summary_df = pd.DataFrame(summary_rows)
+        st.dataframe(summary_df, use_container_width=True, hide_index=True)
+
+        st.subheader("Full Vote Breakdown by Category")
+        for cat in CATEGORIES:
+            counts = Counter()
+            for b in all_ballots:
+                val = (b.get("votes") or {}).get(cat["key"])
+                if val:
+                    counts[val] += 1
+            if counts:
+                with st.expander(f"{cat['title']} ({sum(counts.values())} votes)"):
+                    cat_df = pd.DataFrame(
+                        counts.most_common(), columns=["Nominee", "Votes"]
+                    )
+                    st.dataframe(cat_df, use_container_width=True, hide_index=True)
+
+        st.divider()
+        exp1, exp2 = st.columns(2)
+        with exp1:
+            st.download_button(
+                "📥 Download Winner Summary (CSV)",
+                data=summary_df.to_csv(index=False).encode("utf-8"),
+                file_name="awards_winner_summary.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with exp2:
+            raw_df = pd.DataFrame(raw_export_rows)
+            st.download_button(
+                "📥 Download All Individual Ballots (CSV)",
+                data=raw_df.to_csv(index=False).encode("utf-8"),
+                file_name="awards_all_ballots.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
