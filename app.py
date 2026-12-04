@@ -134,6 +134,10 @@ CATEGORIES = [
     },
 ]
 
+if "form_version" not in st.session_state:
+    st.session_state["form_version"] = 0
+
+
 # ---------------------------------------------------------
 # SUPABASE CONNECTION & HELPERS
 # ---------------------------------------------------------
@@ -162,15 +166,8 @@ def format_duo(p1: str, p2: str) -> str | None:
     return f"{names[0]} & {names[1]}"
 
 
-def reset_entry_form():
-    for cat in CATEGORIES:
-        if cat["type"] == "single":
-            st.session_state[f"in_{cat['key']}"] = ""
-        else:
-            st.session_state[f"in_{cat['key']}_1"] = ""
-            st.session_state[f"in_{cat['key']}_2"] = ""
-    st.session_state["in_flagged"] = False
-    st.session_state["in_flag_note"] = ""
+def bump_form_version():
+    st.session_state["form_version"] += 1
 
 
 # ---------------------------------------------------------
@@ -220,6 +217,7 @@ with tab_enter:
         "Enter the picks from the ballot below (leave any blank category untouched) and click **Save Ballot**."
     )
 
+    v = st.session_state["form_version"]
     options_blank = [""] + EMPLOYEES
 
     with st.form("ballot_entry_form", clear_on_submit=False):
@@ -233,7 +231,7 @@ with tab_enter:
                     st.selectbox(
                         label=cat["title"],
                         options=options_blank,
-                        key=f"in_{cat['key']}",
+                        key=f"in_{v}_{cat['key']}",
                         label_visibility="collapsed",
                         placeholder="Select employee (or leave blank)...",
                     )
@@ -243,14 +241,14 @@ with tab_enter:
                         st.selectbox(
                             label="Partner 1",
                             options=options_blank,
-                            key=f"in_{cat['key']}_1",
+                            key=f"in_{v}_{cat['key']}_1",
                             label_visibility="collapsed",
                         )
                     with d2:
                         st.selectbox(
                             label="Partner 2",
                             options=options_blank,
-                            key=f"in_{cat['key']}_2",
+                            key=f"in_{v}_{cat['key']}_2",
                             label_visibility="collapsed",
                         )
                 st.write("")
@@ -258,11 +256,11 @@ with tab_enter:
         st.divider()
         f_col1, f_col2 = st.columns([1, 3])
         with f_col1:
-            flagged = st.checkbox("🚩 Flag this ballot for review", key="in_flagged")
+            flagged = st.checkbox("🚩 Flag this ballot for review", key=f"in_{v}_flagged")
         with f_col2:
             flag_note = st.text_input(
                 "Flag note (optional)",
-                key="in_flag_note",
+                key=f"in_{v}_flag_note",
                 placeholder="e.g., Smudged handwriting on #4 or double check #10",
                 label_visibility="collapsed",
             )
@@ -281,18 +279,18 @@ with tab_enter:
             )
 
     if cleared:
-        reset_entry_form()
+        bump_form_version()
         st.rerun()
 
     if submitted:
         votes_payload = {}
         for cat in CATEGORIES:
             if cat["type"] == "single":
-                val = st.session_state.get(f"in_{cat['key']}", "").strip()
+                val = st.session_state.get(f"in_{v}_{cat['key']}", "").strip()
                 votes_payload[cat["key"]] = val if val else None
             else:
-                p1 = st.session_state.get(f"in_{cat['key']}_1", "")
-                p2 = st.session_state.get(f"in_{cat['key']}_2", "")
+                p1 = st.session_state.get(f"in_{v}_{cat['key']}_1", "")
+                p2 = st.session_state.get(f"in_{v}_{cat['key']}_2", "")
                 votes_payload[cat["key"]] = format_duo(p1, p2)
 
         record = {
@@ -304,7 +302,7 @@ with tab_enter:
 
         try:
             get_supabase().table("award_ballots").insert(record).execute()
-            reset_entry_form()
+            bump_form_version()
             st.toast("Ballot saved!", icon="✅")
             st.rerun()
         except Exception as e:
